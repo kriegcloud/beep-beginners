@@ -7,6 +7,7 @@ Run: uv run --script plugins/kit/tests/test_landing.py"""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -388,6 +389,141 @@ def test_undo_goes_through_a_pull_request_when_main_refuses(repos):
     assert sh("git", "rev-parse", "main", cwd=ws) == before  # local main put back
     assert sh("git", "rev-parse", "undo/2026-11-08^{tree}", cwd=origin) == sh("git", "rev-parse", f"{good}^{{tree}}", cwd=ws)
     assert (ws / "docs" / "note.md").exists()  # the working tree is main's again
+
+
+TOKEN = "ghp_Zq8vL2mN4pR7sT1uW9xA3bC5dE6fG0hJkLmN"
+
+
+def _gitignore(ws: Path, *lines: str) -> None:
+    write(ws, ".gitignore", "\n".join(lines) + "\n")
+    sh("git", "add", ".gitignore", cwd=ws)
+    sh("git", "commit", "-q", "-m", "Ignore", cwd=ws)
+    sh("git", "push", "-q", "origin", "main", cwd=ws)
+
+
+def _open_items(ws: Path) -> list[str]:
+    return [i["title"] for i in json.loads((ws / ".kit/needs-you.json").read_text())["open"]]
+
+
+def _files(ws: Path, rev: str) -> list[str]:
+    return sh("git", "ls-tree", "-r", "--name-only", rev, cwd=ws).splitlines()
+
+
+def test_land_leaves_ignored_files_off_the_branch_and_sync_keeps_them(repos):
+    """Issue #5, notes 2 and 3: land staged project folders with --force, so a
+    .venv and an ignored .env reached the branch without being scanned."""
+    ws, _ = repos
+    _gitignore(ws, ".env", "secrets/", "__pycache__/", "*.log")
+    write(ws, "projects/app/.kit.json", '{"goal": "g"}\n')
+    write(ws, "projects/app/main.py", "print('hi')\n")
+    write(ws, "projects/app/.env", f"GITHUB_TOKEN={TOKEN}\n")
+    write(ws, "projects/app/secrets/key.txt", f"{TOKEN}\n")
+    write(ws, "projects/app/__pycache__/main.cpython-313.pyc", "x")
+    write(ws, "projects/app/run.log", "log\n")
+    # Build clutter stays out even where .gitignore forgot it.
+    write(ws, "projects/app/.venv/lib/site.py", "venv\n")
+    write(ws, "projects/app/web/node_modules/pkg/index.js", "nm\n")
+    result = landing.land(ws, "work")  # the ignored secrets don't block: they're never staged
+    assert result["projects"][0]["committed"]
+    assert [f for f in _files(ws, "goal/g") if f.startswith("projects/app/")] == ["projects/app/.kit.json", "projects/app/main.py"]
+    # A full sync round puts the folder back to main's version and then the branch's:
+    # files git ignores are never deleted on the way, and nothing new is landed.
+    for at in ("end", "start"):
+        report = landing.sync(ws, at, open_pr=None)
+        assert not any("unfinished" in n for n in report["notes"]), report
+    for rel in (".env", "secrets/key.txt", "__pycache__/main.cpython-313.pyc", "run.log", ".venv/lib/site.py",
+                "web/node_modules/pkg/index.js", "main.py"):
+        assert (ws / "projects/app" / rel).exists(), rel
+    assert landing.working_tree_of_prefix(ws, "projects/app") == landing.tree_of_prefix(ws, "goal/g", "projects/app")
+
+
+def test_land_scans_the_project_files_it_stages(repos):
+    ws, _ = repos
+    write(ws, "projects/app/.kit.json", "{}\n")
+    write(ws, "projects/app/deep/dir/config.py", f'TOKEN = "{TOKEN}"\n')
+    with pytest.raises(KitError) as exc:
+        landing.land(ws, "oops")
+    assert "projects/app/deep/dir/config.py" in str(exc.value)
+    assert sh("git", "branch", "--list", "project/app", cwd=ws) == ""
+
+
+def test_land_drops_files_a_branch_tracked_before_they_were_ignored(repos):
+    """Branches that already hold a .venv (or any now-ignored file) shed it on the next land."""
+    ws, _ = repos
+    write(ws, "projects/app/.kit.json", "{}\n")
+    write(ws, "projects/app/a.py", "1\n")
+    write(ws, "projects/app/build.log", "old\n")
+    landing.land(ws, "one")
+    assert "projects/app/build.log" in _files(ws, "project/app")
+    _gitignore(ws, "*.log")
+    write(ws, "projects/app/a.py", "2\n")
+    landing.land(ws, "two")
+    assert "projects/app/build.log" not in _files(ws, "project/app")
+    assert (ws / "projects/app/build.log").exists()
+
+
+def test_sync_brings_in_github_changes_when_main_diverged(repos, tmp_path):
+    """Issue #5, note 1: a Dependabot merge on GitHub plus a hub commit here
+    left main unable to push, every session."""
+    ws, origin = repos
+    other = _caretaker_clone(tmp_path, origin)
+    (other / ".github").mkdir()
+    (other / ".github/dependabot.yml").write_text("version: 2\n")
+    sh("git", "add", "-A", cwd=other); sh("git", "commit", "-q", "-m", "Bump setup-uv (#1)", cwd=other)
+    sh("git", "push", "-q", "origin", "main", cwd=other)
+    write(ws, ".gitleaksignore", "fingerprint\n")
+    landing.land(ws, "Add gitleaksignore")
+    report = landing.sync(ws, "start", open_pr=None)
+    assert "brought in the changes made to main on GitHub" in report["notes"]
+    assert report["pushed"] == [{"branch": "main", "ok": True, "error": ""}]
+    assert sh("git", "rev-parse", "main", cwd=ws) == sh("git", "--git-dir", str(origin), "rev-parse", "main", cwd=ws)
+    assert (ws / ".github/dependabot.yml").exists() and (ws / ".gitleaksignore").exists()
+    assert sh("git", "status", "--porcelain", cwd=ws) == ""
+    # main was joined, not rewritten: both sides are ancestors of the new tip.
+    log = sh("git", "log", "--format=%s", "main", cwd=ws).splitlines()
+    assert log[0] == "Bring in the changes made on GitHub" and {"Bump setup-uv (#1)", "Add gitleaksignore"} <= set(log)
+
+
+def test_sync_main_conflict_asks_then_prefer_settles(repos, tmp_path):
+    ws, origin = repos
+    other = _caretaker_clone(tmp_path, origin)
+    (other / "README.md").write_text("# from GitHub\n")
+    sh("git", "commit", "-q", "-am", "Edit on GitHub", cwd=other)
+    sh("git", "push", "-q", "origin", "main", cwd=other)
+    write(ws, "README.md", "# from here\n")
+    landing.land(ws, "Edit here")
+    here = sh("git", "rev-parse", "main", cwd=ws)
+    report = landing.sync(ws, "start", open_pr=None)
+    assert any(n.startswith("conflict on main") for n in report["notes"])
+    assert sh("git", "rev-parse", "main", cwd=ws) == here  # left as is
+    assert "on main and on GitHub need your pick" in (ws / "NEEDS-YOU.md").read_text()
+    # The user picks this computer's version: land the NEEDS-YOU note, then settle.
+    landing.land(ws, "Ask about main")
+    report = landing.sync(ws, "start", open_pr=None, prefer="here")
+    assert "brought in the changes made to main on GitHub" in report["notes"]
+    assert (ws / "README.md").read_text() == "# from here\n"
+    assert sh("git", "merge-base", "--is-ancestor", "origin/main", "main", cwd=ws) == ""
+    assert _open_items(ws) == []
+
+
+def test_sync_project_conflict_settled_by_prefer(repos, tmp_path):
+    ws, origin = repos
+    write(ws, "projects/app/.kit.json", '{"goal": "g"}\n')
+    write(ws, "projects/app/a.py", "same line\n")
+    landing.land(ws, "work")
+    landing.sync(ws, "end", open_pr=None)
+    other = _caretaker_clone(tmp_path, origin)
+    sh("git", "checkout", "-q", "goal/g", cwd=other)
+    (other / "projects/app/a.py").write_text("caretaker version\n")
+    sh("git", "commit", "-q", "-am", "Fix a", cwd=other)
+    sh("git", "push", "-q", "origin", "goal/g", cwd=other)
+    write(ws, "projects/app/a.py", "my version\n")
+    landing.land(ws, "local edit")
+    assert landing.sync(ws, "start", open_pr=None).get("conflicts") == ["app"]
+    report = landing.sync(ws, "start", open_pr=None, prefer="github")
+    assert not report.get("conflicts")
+    assert (ws / "projects/app/a.py").read_text() == "caretaker version\n"
+    assert _open_items(ws) == []
 
 
 def test_partition():

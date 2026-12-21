@@ -109,3 +109,10 @@ Read the open items from `kit needs-you read`, take them one at a time, put
 each brief to the user with AskUserQuestion (recommended answer first), act
 on their choice, and `kit needs-you resolve <id> --outcome "<what they
 chose>"`. Then `kit land`.
+
+A conflict item from `kit sync` ("... need your pick") is settled by sync
+itself, never by a hand merge: `kit land`, then `kit sync --prefer here` (keep
+this computer's lines) or `kit sync --prefer github` (keep GitHub's or the
+caretaker's). Every change that doesn't conflict is kept from both sides, and
+sync resolves the item. To combine the two, edit the file here first, then
+`kit land` and `kit sync --prefer here`.

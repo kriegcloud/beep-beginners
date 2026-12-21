@@ -8,7 +8,7 @@
   kit goal graduate <slug> <title> [--mission TEXT] | set <slug> [--status S] [--trail TEXT]
   kit index
   kit project new <name> --stack python|ts [--goal SLUG] [--mode operator|mentor] [--summary TEXT] [--from DIR] | list
-  kit land [--message TEXT]                   kit sync [--at start|end]
+  kit land [--message TEXT]                   kit sync [--at start|end] [--prefer here|github]
   kit pr open [--branch B] [--review FILE] | list | watch <n> | merge <n> | retry <n>
   kit pr review-status <n> --state success|failure --description TEXT
   kit review record --goal SLUG --project NAME --findings N --fixed N --waivers FILE|--no-waivers
@@ -78,6 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("land"); p.add_argument("--message"); p.add_argument("--allow-secrets", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("sync"); p.add_argument("--at", default="start", choices=["start", "end"])
+    p.add_argument("--prefer", choices=["here", "github"], help="settle a conflict sync asked about in NEEDS-YOU")
 
     p = sub.add_parser("pr"); s = p.add_subparsers(dest="sub", required=True)
     q = s.add_parser("open"); q.add_argument("--branch"); q.add_argument("--title"); q.add_argument("--body")
@@ -225,7 +226,7 @@ def dispatch(args: argparse.Namespace):
     if args.cmd == "land":
         return landing.land(root, args.message, allow_secrets=args.allow_secrets)
     if args.cmd == "sync":
-        return landing.sync(root, args.at, open_pr=_open_pr_for_branch)
+        return landing.sync(root, args.at, open_pr=_open_pr_for_branch, prefer=args.prefer)
     if args.cmd == "pr":
         slug = github.repo_slug(root)
         if args.sub == "open":

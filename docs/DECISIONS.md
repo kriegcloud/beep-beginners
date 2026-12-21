@@ -1038,6 +1038,49 @@ this repository public"), so the locks come in three layers.
   Putting the whole instruction set in the `/goal` argument (the user would
   carry 4,000 characters; the file can change with the goal).
 
+## 2026-12-21
+
+### D85. Landing respects .gitignore, and sync joins a main that moved on GitHub [amends D48, D69]
+
+- **Question.** A workspace's gardener sent three notes (issue #5,
+  2026-11-23 to 2026-11-29). One: `kit sync` could not push main once
+  GitHub's main had a merged Dependabot pull request that local main lacked.
+  The fast-forward failed, sync left main as it was, the guard blocked a hand
+  merge, and every session's backup failed after that. Two: `kit land`
+  staged project folders with `git add -A --force`, so one session committed
+  another project's `.venv` (3,493 files), which then tripped gitleaks. Three:
+  the secret scan read the paths `git status` lists, which leave out ignored
+  files, while the staging took ignored files too. A gitignored `.env`, key
+  file or `secrets/` folder in a project would have reached the branch, and
+  been pushed, without ever being scanned.
+- **Answer.** Project folders are staged without `--force`, so `.gitignore`
+  applies. Build clutter (`.venv`, `node_modules`, `__pycache__`,
+  `.pytest_cache`, `.ruff_cache`, `.mypy_cache`) is left out by pathspec
+  even where a workspace's `.gitignore` forgot it. `land` builds each
+  project's tree first and scans the files that tree changes against the
+  branch tip: the scan covers the files that are staged, nothing else.
+  A branch that already holds a now-ignored file drops it at its next land,
+  and the file stays on disk. When `sync` puts a project folder back to
+  main's or the branch's version, it keeps ignored files and clutter where
+  they are. Before, it deleted every untracked file, and the `--force`
+  commits were what kept a `.venv` alive. The temporary index's `git rm
+  --cached` gets `-f`: it had been refusing silently, which `--force` hid.
+  When main moved both here and on GitHub, `sync` joins the two with a merge
+  commit built with `git merge-tree`, as D69 does for project branches. It
+  then fast-forwards the checkout, so main is never rewritten and the push is
+  a plain fast-forward (the no-erase ruleset allows it). A real conflict
+  leaves main as it is and adds a NEEDS-YOU item. `kit sync --prefer
+  here|github` settles a conflict, on main or on a project branch, once the
+  user has picked. Lines that conflict go to that side, every other change
+  comes from both, and the item is resolved. The guard still blocks hand
+  merges.
+- **No migration.** The change is in the plugin; workspaces hold nothing
+  new. Branches that already carry a `.venv` shed it on their next land.
+- **Rejected.** Rebasing local hub commits onto GitHub's main: it moves the
+  checkout through a rebase state a beginner can't leave if it stops
+  halfway. Lifting the guard for `git merge origin/main`: the kit can do it
+  safely, and the agent shouldn't need to.
+
 ## Facts from research that shape the build
 
 - 1Password Individual is about $36 for the first year, then about $48 a year.
