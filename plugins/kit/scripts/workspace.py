@@ -5,7 +5,7 @@
 """Create the user's private workspace on GitHub from the template and their profile.
 
   workspace.py create --parent DIR [--name workspace] [--answers FILE] [--user-name NAME] [--no-github]
-  workspace.py user-settings                  auto mode, Opus 5.5 medium, in ~/.claude/settings.json
+  workspace.py user-settings                  auto mode, Opus 5.6 medium, in ~/.claude/settings.json
   workspace.py git-identity --name NAME       set git name and a private GitHub email
   workspace.py cloud-ready                    facts the caretaker step needs: repo url, owner, timezone offset
 
@@ -33,7 +33,7 @@ TEMPLATE = PLUGIN / "template"
 sys.path.insert(0, str(HERE))
 from state import load_state, save_state  # noqa: E402
 
-MODEL = "claude-opus-5-5"
+MODEL = "claude-opus-5-6"
 EFFORT = "medium"
 GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 KIT = HERE / "kit.py"

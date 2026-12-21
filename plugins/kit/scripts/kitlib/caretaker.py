@@ -24,7 +24,7 @@ from .common import KIT_ROOT, KitError, read_json, today, write_json
 
 KIT_REPO = "kriegcloud/beep-beginners"
 PROMPTS = KIT_ROOT / "caretaker"
-MODEL = "claude-opus-5-5"
+MODEL = "claude-opus-5-6"
 EFFORT = "medium"
 STATE = Path(".kit") / "caretaker.json"
 
