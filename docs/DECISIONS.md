@@ -1058,21 +1058,30 @@ this repository public"), so the locks come in three layers.
   `.pytest_cache`, `.ruff_cache`, `.mypy_cache`) is left out by pathspec
   even where a workspace's `.gitignore` forgot it. `land` builds each
   project's tree first and scans the files that tree changes against the
-  branch tip: the scan covers the files that are staged, nothing else.
-  A branch that already holds a now-ignored file drops it at its next land,
-  and the file stays on disk. When `sync` puts a project folder back to
-  main's or the branch's version, it keeps ignored files and clutter where
-  they are. Before, it deleted every untracked file, and the `--force`
-  commits were what kept a `.venv` alive. The temporary index's `git rm
-  --cached` gets `-f`: it had been refusing silently, which `--force` hid.
+  branch tip, reading the staged blobs rather than the files on disk: the
+  scan covers exactly what will be committed. Refs move only after the scan
+  passes, the base is held as a commit id (so the hub commit landed in the
+  same run can't change it), and projects that share a goal branch are
+  built into one tree. A branch that already holds a now-ignored file drops
+  it at its next land, and the file stays on disk. When `sync` (or `undo`)
+  puts a project folder back to main's or the branch's version, it keeps
+  ignored files and clutter where they are. It reads what is ignored once,
+  before the first put-back, because main's version can lack the project's
+  own `.gitignore`. Before, sync deleted every untracked file, and the
+  `--force` commits were what kept a `.venv` alive. The temporary index's
+  `git rm --cached` gets `-f`: it had been refusing silently, which
+  `--force` hid.
   When main moved both here and on GitHub, `sync` joins the two with a merge
   commit built with `git merge-tree`, as D69 does for project branches. It
   then fast-forwards the checkout, so main is never rewritten and the push is
   a plain fast-forward (the no-erase ruleset allows it). A real conflict
-  leaves main as it is and adds a NEEDS-YOU item. `kit sync --prefer
-  here|github` settles a conflict, on main or on a project branch, once the
-  user has picked. Lines that conflict go to that side, every other change
-  comes from both, and the item is resolved. The guard still blocks hand
+  leaves main as it is and adds a NEEDS-YOU item. `kit sync --on
+  main|<project> --prefer here|github` settles that one conflict once the
+  user has picked; other conflicts in the same run wait for their own
+  answer. Lines that conflict go to the chosen side, every other change
+  comes from both, and a conflict `-X` can't settle (a file deleted on one
+  side and changed on the other) takes the whole path from that side. The
+  item is resolved only after the ref moved. The guard still blocks hand
   merges.
 - **No migration.** The change is in the plugin; workspaces hold nothing
   new. Branches that already carry a `.venv` shed it on their next land.
