@@ -62,8 +62,14 @@ $result.git = (& git --version) -join ' '
 $settingsPath = Join-Path $env:USERPROFILE '.claude\settings.json'
 New-Item -ItemType Directory -Force (Split-Path $settingsPath) | Out-Null
 $settings = if (Test-Path $settingsPath) { Get-Content $settingsPath -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
-if (-not ($settings.PSObject.Properties.Name -contains 'model')) { $settings | Add-Member -NotePropertyName model -NotePropertyValue 'claude-opus-5-6' }
-if (-not ($settings.PSObject.Properties.Name -contains 'modelSettings')) { $settings | Add-Member -NotePropertyName modelSettings -NotePropertyValue ([pscustomobject]@{ 'claude-opus-5-6' = [pscustomobject]@{ effortLevel = 'medium' } }) }
+if (-not $settings.model) { $settings | Add-Member -Force -NotePropertyName model -NotePropertyValue 'claude-opus-5-6' }
+if (-not $settings.modelSettings) { $settings | Add-Member -Force -NotePropertyName modelSettings -NotePropertyValue ([pscustomobject]@{}) }
+# Medium effort goes on the model in use, so a kept Opus 5.5 pin gets it too.
+# Any other model, and an entry that's already there, stay as the user has them.
+$model = $settings.model
+if (@('claude-opus-5-5', 'claude-opus-5-6') -contains $model -and -not $settings.modelSettings.$model) {
+  $settings.modelSettings | Add-Member -Force -NotePropertyName $model -NotePropertyValue ([pscustomobject]@{ effortLevel = 'medium' })
+}
 $settings | ConvertTo-Json -Depth 10 | Set-Content $settingsPath -Encoding UTF8
 
 # The kit. Test runs point BEEP_BEGINNERS_MARKETPLACE_SOURCE at a local copy.

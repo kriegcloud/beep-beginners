@@ -1133,7 +1133,8 @@ this repository public"), so the locks come in three layers.
   and the caretaker's routine and GitHub Actions bodies. The rest of D40
   stands.
 - **Existing installs keep 5.5.** Nothing in the kit moves an older pin:
-  `bootstrap.ps1` writes the model only where none is set, `workspace.py
+  `bootstrap.ps1` writes the model only where none is set (a kept 5.5 pin
+  still gets its medium effort entry if that is missing), `workspace.py
   user-settings` overwrites it but only onboarding runs it, a workspace's
   `.claude/settings.json` is its own copy of the template, and caretaker
   routines (or the Actions workflow) keep the model they were created with.
