@@ -135,9 +135,13 @@ def read_blobs(root: Path, blobs: dict[str, str]) -> dict[str, bytes]:
                              capture_output=True, timeout=120, env=GIT_ENV, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise KitError(f"could not read the files to check for secrets: {exc}") from exc
+    if out.returncode != 0:
+        raise KitError("could not read the files to check for secrets: git cat-file failed")
     data, pos, by_sha = out.stdout, 0, {}
     for sha in shas:
-        end = data.index(b"\n", pos)
+        end = data.find(b"\n", pos)
+        if end < 0:
+            raise KitError("could not read the files to check for secrets: git cat-file stopped early")
         header = data[pos:end].split()
         pos = end + 1
         if len(header) < 3 or header[1] != b"blob":
@@ -273,18 +277,32 @@ def _prepare_branch(root: Path, branch: str, names: list[str]) -> dict:
             "base": base, "tree": tree, "blobs": blobs}
 
 
+def _move_ref(root: Path, branch: str, new: str | None, old: str | None) -> None:
+    """Point (or delete, when `new` is None) refs/heads/<branch>, but only if it
+    still is `old` (None: doesn't exist yet). Another session that moved the
+    branch meanwhile makes this fail instead of losing its commits (D85)."""
+    ref = f"refs/heads/{branch}"
+    if new is None:
+        out = git(root, "update-ref", "-d", ref, old or "", timeout=10)
+    else:
+        out = git(root, "update-ref", ref, new, old or "0" * len(new), timeout=10)
+    if out.returncode != 0:
+        raise KitError(f"{branch} changed while this was being saved (another session?); nothing was lost. Run it again.")
+
+
 def _commit_branch(root: Path, prep: dict, message: str) -> list[dict]:
     """Commit a prepared tree onto its branch without touching the checkout,
     and only now move refs (D85): a refused scan leaves every branch as it was."""
     branch, base, tree, names = prep["branch"], prep["base"], prep["tree"], prep["projects"]
     if tree == git(root, "rev-parse", f"{base}^{{tree}}", timeout=10).stdout.strip():
-        if prep["merged"] and prep["local"]:
-            git(root, "branch", "-D", "-q", branch, timeout=20)
+        if prep["merged"]:
+            if prep["local"]:
+                _move_ref(root, branch, None, prep["local"])
         elif not prep["local"] and prep["remote"]:
-            git(root, "update-ref", f"refs/heads/{branch}", prep["remote"], timeout=10, check=True)
+            _move_ref(root, branch, prep["remote"], None)
         return [{"project": n, "branch": branch, "committed": False, "reason": "no change since the branch tip"} for n in names]
     commit = git(root, "commit-tree", tree, "-p", base, "-m", message, timeout=30, check=True).stdout.strip()
-    git(root, "update-ref", f"refs/heads/{branch}", commit, timeout=10, check=True)
+    _move_ref(root, branch, commit, prep["local"] or None)
     state = landed_state(root)
     for name in names:
         state["projects"][name] = {"branch": branch, "tree": tree_of_prefix(root, commit, f"{PROJECTS}/{name}"), "commit": commit}
@@ -294,11 +312,12 @@ def _commit_branch(root: Path, prep: dict, message: str) -> list[dict]:
 
 # ---------------------------------------------------------------- land
 
-def _already_on_main(root: Path, tip: str) -> bool:
+def _already_on_main(root: Path, tip: str, main_ref: str | None = None) -> bool:
     """True when every project the branch changed has the same tree on main
     and the branch isn't main's ancestor: the pull request was merged (by
-    squash, so the ancestor test fails) and nothing new was landed since."""
-    main_ref = "origin/main" if _rev(root, "refs/remotes/origin/main") else "HEAD"
+    squash, so the ancestor test fails) and nothing new was landed since.
+    Judged for the whole branch, never one project of a shared goal."""
+    main_ref = main_ref or ("origin/main" if _rev(root, "refs/remotes/origin/main") else "HEAD")
     if git(root, "merge-base", "--is-ancestor", tip, main_ref, timeout=20).returncode == 0:
         return False
     fork = git(root, "merge-base", tip, main_ref, timeout=20).stdout.strip()
@@ -338,6 +357,8 @@ def land(root: Path, message: str | None = None, allow_secrets: bool = False) ->
         okf.write_indexes(root)
         hub = sorted(set(hub) | {p for p in changed_paths(root) if p.startswith("docs/")})
     if hub:
+        # Project files never go to main through the real index, even if something staged one there.
+        git(root, "reset", "-q", "--", f"{PROJECTS}/", timeout=60)
         git(root, "add", "-A", "--", *hub, timeout=60, check=True)
         staged = git(root, "diff", "--cached", "--quiet", timeout=30).returncode == 1
         if staged:
@@ -370,7 +391,7 @@ def ignored(root: Path, prefix: str) -> Ignored:
     """Ignored files and folders under `prefix` (as git sees them now), as a
     set of file paths and a tuple of folder prefixes ending in '/'."""
     out = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory",
-              "--", prefix, timeout=60)
+              "--", prefix, timeout=60, check=True)  # an empty answer would mean "delete them all"
     entries = [e for e in out.stdout.split("\0") if e]
     return {e for e in entries if not e.endswith("/")}, tuple(e for e in entries if e.endswith("/"))
 
@@ -392,24 +413,42 @@ def _materialize(root: Path, prefix: str, revision: str | None, keep: Ignored | 
     if revision and tree_of_prefix(root, revision, prefix):
         out = git(root, "ls-tree", "-r", "--name-only", revision, "--", prefix, timeout=30, check=True)
         wanted = {line for line in out.stdout.splitlines() if line}
+    if _is_link(folder) or (folder / ".git").exists():
+        # A linked folder points outside the workspace, and a folder that is its own
+        # repository holds history git here can't see: never delete anything in either.
+        return
+    protect: list[str] = []
     if folder.exists():
         ignored_files, ignored_dirs = keep if keep is not None else ignored(root, prefix)
         dirs: list[Path] = []
         for here, subdirs, files in os.walk(folder):
             rel_here = str(Path(here).relative_to(root)).replace(os.sep, "/")
-            subdirs[:] = [d for d in subdirs if d not in CLUTTER and f"{rel_here}/{d}/" not in ignored_dirs]
+            subdirs[:] = [d for d in subdirs if d not in CLUTTER and f"{rel_here}/{d}/" not in ignored_dirs
+                          and not _is_link(Path(here) / d) and not (Path(here) / d / ".git").exists()]
             dirs.extend(Path(here) / d for d in subdirs)
             for f in files:
                 rel = f"{rel_here}/{f}"
-                if rel not in wanted and rel not in ignored_files and not rel.startswith(ignored_dirs):
+                if rel in ignored_files or rel.startswith(ignored_dirs):
+                    if rel in wanted:
+                        protect.append(rel)  # an ignored local file the revision also has: keep the local one
+                elif rel not in wanted and f != ".git":
                     (Path(here) / f).unlink()
         for d in sorted(dirs, key=lambda d: len(d.parts), reverse=True):
-            if d.is_dir() and not d.is_symlink() and not any(d.iterdir()):
+            if d.is_dir() and not any(d.iterdir()):
                 d.rmdir()
     if wanted:
-        git(root, "checkout", revision, "--", prefix, timeout=60, check=True)
+        specs = [prefix, *(f":(exclude,literal){r}" for r in protect)]
+        out = run(["git", "-C", str(root), "checkout", revision, "--pathspec-from-file=-", "--pathspec-file-nul"],
+                  input_text="\0".join(specs), timeout=60)
+        if out.returncode != 0:
+            raise KitError(f"could not put {prefix} back: {(out.stderr or out.stdout).strip()[-200:]}")
     # Reflect the result in the index so `git status` matches the tree on disk.
     git(root, "reset", "-q", "--", prefix, timeout=30)
+
+
+def _is_link(path: Path) -> bool:
+    """A symlink, or a Windows directory junction."""
+    return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)())
 
 
 PREFER = {"here": "ours", "github": "theirs"}
@@ -464,11 +503,13 @@ def _resolve_conflict_item(root: Path, title: str, prefer: str) -> None:
         pass
 
 
-def _reconcile(root: Path, name: str, branch: str, local_sha: str, remote_sha: str, prefer: str | None = None) -> str:
+def _reconcile(root: Path, names: list[str], branch: str, local_sha: str, remote_sha: str, prefer: str | None = None) -> str:
     """Both this computer and the caretaker added commits to the branch. Merge
     them without touching the checkout (git merge-tree, git 2.38+). A real
     conflict becomes a NEEDS-YOU item in plain words (D69); `kit sync --prefer`
-    settles it once the user has picked (D85)."""
+    settles it once the user has picked (D85). One merge, one item, per
+    branch: projects that share a goal branch are settled together."""
+    name = " and ".join(names)
     title = f"Two versions of {name} need your pick"
     tree = _merge_tree(root, local_sha, remote_sha, prefer)
     if tree:
@@ -484,8 +525,8 @@ def _reconcile(root: Path, name: str, branch: str, local_sha: str, remote_sha: s
              f"**What each costs you.**\n- Your version: the caretaker's fix is redone later\n- The caretaker's: your last edit to those lines is redone\n"
              f"- Both: ten minutes with me\n\n**What I recommend, and why.** Look at both together; it's usually one or two lines.\n\n"
              f"**What you'd have to do.** Say which, and I'll do the rest.\n\n"
-             f"(For Claude: run `kit land` first, then `kit sync --on {name} --prefer here` for your version or "
-             f"`kit sync --on {name} --prefer github` for the caretaker's; to combine them, edit the file here first.)")
+             f"(For Claude: run `kit land` first, then `kit sync --on projects/{names[0]} --prefer here` for your version or "
+             f"`kit sync --on projects/{names[0]} --prefer github` for the caretaker's; to combine them, edit the file here first.)")
     try:
         if not any(i.get("kind") == "conflict" and i.get("title") == title for i in needs_you.load(root)["open"]):
             needs_you.add(root, title, brief, source="kit sync", kind="conflict")
@@ -547,8 +588,9 @@ def sync(root: Path, at: str = "start", open_pr=None, prefer: str | None = None,
     """Reconcile project branches, pull main, push everything.
 
     `prefer` ("here" or "github") is the user's pick for the one conflict
-    named by `on` ("main" or a project name) that sync asked about in
-    NEEDS-YOU. Every other conflict is left as is and asked about (D85).
+    named by `on` ("main", or a project as "projects/<name>" or "<name>")
+    that sync asked about in NEEDS-YOU. Every other conflict is left as is
+    and asked about (D85).
 
     `open_pr(root, branch, project)` is called for a pushed branch with no PR;
     it comes from the pr module so this one stays free of GitHub calls.
@@ -560,6 +602,18 @@ def sync(root: Path, at: str = "start", open_pr=None, prefer: str | None = None,
         report["notes"].append("not on main; sync skipped")
         return report
     state = landed_state(root)
+    on_main, on_project = False, None
+    if on:
+        if on.startswith(f"{PROJECTS}/"):
+            on_project = on.split("/", 1)[1].strip("/")
+        elif on == "main":
+            if "main" in state.get("projects", {}):
+                raise KitError("--on main is ambiguous here: say --on projects/main for the project")
+            on_main = True
+        else:
+            on_project = on
+        if on_project is not None and on_project not in state.get("projects", {}):
+            raise KitError(f"no open project branch for '{on_project}'; --on takes main or a project with work in progress")
 
     online = has_origin(root)
     if online:
@@ -585,44 +639,54 @@ def sync(root: Path, at: str = "start", open_pr=None, prefer: str | None = None,
 
     # 3. Bring main up to date.
     if online:
-        note = _catch_up_main(root, prefer if on == "main" else None)
+        note = _catch_up_main(root, prefer if on_main else None)
         if note:
             report["notes"].append(note)
 
-    # 4. Re-apply open branches, drop merged ones.
+    # 4. Per branch (projects can share a goal branch): reconcile with GitHub's
+    #    copy once, drop it when merged, else put its folders back.
+    by_branch: dict[str, list[str]] = {}
     for name in sorted(state.get("projects", {})):
-        prefix = f"{PROJECTS}/{name}"
-        info = state["projects"][name]
-        branch = info["branch"]
+        by_branch.setdefault(state["projects"][name]["branch"], []).append(name)
+    waiting: set[str] = set()
+    for branch, names in sorted(by_branch.items()):
+        conflict = False
         if online:
-            remote_ref = git(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}", timeout=10)
-            if remote_ref.returncode == 0:
-                remote_sha = remote_ref.stdout.strip()
-                local_sha = git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", timeout=10).stdout.strip()
+            remote_sha = _rev(root, f"refs/remotes/origin/{branch}")
+            if remote_sha:
+                local_sha = _rev(root, f"refs/heads/{branch}")
                 if local_sha and local_sha != remote_sha:
                     behind = git(root, "merge-base", "--is-ancestor", local_sha, remote_sha, timeout=20).returncode == 0
                     ahead = git(root, "merge-base", "--is-ancestor", remote_sha, local_sha, timeout=20).returncode == 0
                     if behind:
                         git(root, "update-ref", f"refs/heads/{branch}", remote_sha, timeout=10)
                     elif not ahead:
-                        outcome = _reconcile(root, name, branch, local_sha, remote_sha, prefer if on == name else None)
+                        outcome = _reconcile(root, names, branch, local_sha, remote_sha,
+                                             prefer if on_project in names else None)
                         report["notes"].append(outcome)
                         if outcome.startswith("conflict"):
-                            report.setdefault("conflicts", []).append(name)
-                            _materialize(root, prefix, "HEAD", keep.get(name))
-                            continue
+                            report.setdefault("conflicts", []).extend(names)
+                            waiting.add(branch)
+                            conflict = True
                 elif not local_sha:
                     git(root, "update-ref", f"refs/heads/{branch}", remote_sha, timeout=10)
-        merged = (git(root, "merge-base", "--is-ancestor", branch, "HEAD", timeout=20).returncode == 0
-                  or tree_of_prefix(root, branch, prefix) == tree_of_prefix(root, "HEAD", prefix))
-        if merged:
-            report["notes"].append(f"{name} landed on main")
-            git(root, "branch", "-D", "-q", branch, timeout=20)
-            del state["projects"][name]
-            continue
-        _materialize(root, prefix, branch, keep.get(name))
-        info["tree"] = tree_of_prefix(root, branch, prefix)
-        info["commit"] = git(root, "rev-parse", branch, timeout=10).stdout.strip()
+        if not conflict:
+            tip = _rev(root, f"refs/heads/{branch}")
+            merged = not tip or git(root, "merge-base", "--is-ancestor", tip, "HEAD", timeout=20).returncode == 0 \
+                or _already_on_main(root, tip, "HEAD")
+            if merged:
+                for name in names:
+                    report["notes"].append(f"{name} landed on main")
+                    del state["projects"][name]
+                if tip:
+                    git(root, "branch", "-D", "-q", branch, timeout=20)
+                continue
+        # A branch waiting on the user's pick keeps this computer's version in the folder.
+        for name in names:
+            prefix = f"{PROJECTS}/{name}"
+            _materialize(root, prefix, branch, keep.get(name))
+            state["projects"][name]["tree"] = tree_of_prefix(root, branch, prefix)
+            state["projects"][name]["commit"] = _rev(root, f"refs/heads/{branch}")
     save_landed(root, state)
 
     # 5. Push.
@@ -633,7 +697,9 @@ def sync(root: Path, at: str = "start", open_pr=None, prefer: str | None = None,
                                      "error": (push.stderr.strip().splitlines() or [""])[-1] if push.returncode else ""})
         for name, info in sorted(state.get("projects", {}).items()):
             branch = info["branch"]
-            if unpushed(root, branch) > 0:
+            if branch in waiting:
+                continue  # GitHub's copy differs; it waits for the user's pick (NEEDS-YOU)
+            if unpushed(root, branch) > 0 and not any(r["branch"] == branch for r in report["pushed"]):
                 push = git(root, "push", "--quiet", "-u", "origin", branch, timeout=90)
                 report["pushed"].append({"branch": branch, "ok": push.returncode == 0,
                                          "error": (push.stderr.strip().splitlines() or [""])[-1] if push.returncode else ""})

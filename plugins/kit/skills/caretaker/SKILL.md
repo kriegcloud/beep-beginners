@@ -111,9 +111,10 @@ on their choice, and `kit needs-you resolve <id> --outcome "<what they
 chose>"`. Then `kit land`.
 
 A conflict item from `kit sync` ("... need your pick") is settled by sync
-itself, never by a hand merge. Run `kit land`, then `kit sync --on <main or the
-project> --prefer here` to keep this computer's lines, or `--prefer github` to
-keep GitHub's or the caretaker's. Every change that doesn't conflict is kept
-from both sides, and sync resolves that one item; other conflicts wait for
-their own answer. To combine the two, edit the file here first, then `kit
-land` and `--prefer here`.
+itself, never by a hand merge. Run `kit land`, then the `kit sync --on ...
+--prefer here` line the item gives (`--on main`, or `--on projects/<name>`)
+to keep this computer's lines, or the same with `--prefer github` to keep
+GitHub's or the caretaker's. Every change that doesn't conflict is kept from
+both sides, and sync resolves that one item; other conflicts wait for their
+own answer. To combine the two, edit the file here first, then `kit land`
+and `--prefer here`.

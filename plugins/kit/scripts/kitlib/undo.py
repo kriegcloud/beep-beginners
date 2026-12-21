@@ -67,18 +67,23 @@ def undo(root: Path, to: str, open_pr=None) -> dict:
     keep = landing.ignored_snapshot(root, state.get("projects", {}))
     for name in sorted(state.get("projects", {})):
         landing._materialize(root, f"{landing.PROJECTS}/{name}", "HEAD", keep.get(name))
-    fetch = git(root, "fetch", "-q", "origin", "main", f"+refs/tags/{to}:refs/tags/{to}", timeout=120)
-    if fetch.returncode != 0:
-        raise KitError(f"no safe point called {to} on GitHub ({fetch.stderr.strip()[-160:]})")
-    local = git(root, "rev-parse", "main", timeout=10).stdout.strip()
-    remote = git(root, "rev-parse", "origin/main", timeout=10).stdout.strip()
-    if local != remote:
-        raise KitError("main here differs from GitHub's copy; run `kit sync` first, then undo")
-    target_tree = git(root, "rev-parse", f"{to}^{{tree}}", timeout=10, check=True).stdout.strip()
-    if git(root, "rev-parse", "main^{tree}", timeout=10).stdout.strip() == target_tree:
-        return {"undone": False, "to": to, "reason": f"main already matches {to}"}
-    message = f"Undo: main as it was at {to}"
-    commit = git(root, "commit-tree", target_tree, "-p", local, "-m", message, env=GIT_ENV, timeout=30, check=True).stdout.strip()
+    try:
+        fetch = git(root, "fetch", "-q", "origin", "main", f"+refs/tags/{to}:refs/tags/{to}", timeout=120)
+        if fetch.returncode != 0:
+            raise KitError(f"no safe point called {to} on GitHub ({fetch.stderr.strip()[-160:]})")
+        local = git(root, "rev-parse", "main", timeout=10).stdout.strip()
+        remote = git(root, "rev-parse", "origin/main", timeout=10).stdout.strip()
+        if local != remote:
+            raise KitError("main here differs from GitHub's copy; run `kit sync` first, then undo")
+        target_tree = git(root, "rev-parse", f"{to}^{{tree}}", timeout=10, check=True).stdout.strip()
+        if git(root, "rev-parse", "main^{tree}", timeout=10).stdout.strip() == target_tree:
+            _reapply_branches(root, state, keep)
+            return {"undone": False, "to": to, "reason": f"main already matches {to}"}
+        message = f"Undo: main as it was at {to}"
+        commit = git(root, "commit-tree", target_tree, "-p", local, "-m", message, env=GIT_ENV, timeout=30, check=True).stdout.strip()
+    except KitError:
+        _reapply_branches(root, state, keep)  # nothing changed: put the project folders back
+        raise
 
     git(root, "update-ref", "refs/heads/main", commit, local, timeout=10, check=True)
     git(root, "reset", "-q", "--hard", "main", timeout=60, check=True)  # the tree was clean; this only refreshes it

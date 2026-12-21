@@ -1070,14 +1070,25 @@ this repository public"), so the locks come in three layers.
   own `.gitignore`. Before, sync deleted every untracked file, and the
   `--force` commits were what kept a `.venv` alive. The temporary index's
   `git rm --cached` gets `-f`: it had been refusing silently, which
-  `--force` hid.
+  `--force` hid. A put-back never deletes inside a linked folder (symlink or
+  junction) or a nested repository, never overwrites an ignored local file
+  that the target version also tracks, and stops if git can't say what is
+  ignored. Branch refs move by compare-and-swap, so a second session can't
+  lose commits. The hub commit unstages `projects/` first, so a project
+  file staged by hand never reaches main. A failed `kit undo` puts the
+  project folders back.
   When main moved both here and on GitHub, `sync` joins the two with a merge
   commit built with `git merge-tree`, as D69 does for project branches. It
   then fast-forwards the checkout, so main is never rewritten and the push is
   a plain fast-forward (the no-erase ruleset allows it). A real conflict
-  leaves main as it is and adds a NEEDS-YOU item. `kit sync --on
-  main|<project> --prefer here|github` settles that one conflict once the
-  user has picked; other conflicts in the same run wait for their own
+  leaves main as it is and adds a NEEDS-YOU item. Sync reconciles, and
+  judges "merged", once per branch, so projects that share a goal branch
+  are settled together and one merged project never drops a branch that
+  still holds another's work. A branch in conflict keeps this computer's
+  version in the folder and isn't pushed until settled. `kit sync --on
+  main|projects/<name> --prefer here|github` settles that one conflict once
+  the user has picked (`--on main` is refused as ambiguous if a project is
+  called main); other conflicts in the same run wait for their own
   answer. Lines that conflict go to the chosen side, every other change
   comes from both, and a conflict `-X` can't settle (a file deleted on one
   side and changed on the other) takes the whole path from that side. The

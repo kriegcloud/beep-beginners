@@ -234,6 +234,9 @@ def test_sync_conflict_becomes_needs_you_item(repos, tmp_path):
     assert report.get("conflicts") == ["app"]
     needs = (ws / "NEEDS-YOU.md").read_text()
     assert "Two versions of app need your pick" in needs and "rebase" not in needs.lower()
+    # The folder keeps this computer's version while it waits, and the branch isn't pushed over GitHub's.
+    assert (ws / "projects/app/a.py").read_text() == "my version\n"
+    assert not any(r["branch"] == "goal/g" for r in report["pushed"])
     # Nothing was lost: both versions still exist as commits.
     assert sh("git", "show", "goal/g:projects/app/a.py", cwd=ws) == "my version"
     assert sh("git", "show", "origin/goal/g:projects/app/a.py", cwd=ws) == "caretaker version"
@@ -647,6 +650,90 @@ def test_prefer_settles_only_the_conflict_it_names(repos, tmp_path):
     assert _open_items(ws) == [landing.MAIN_CONFLICT]
     with pytest.raises(KitError):
         landing.sync(ws, "start", open_pr=None, prefer="here")
+    with pytest.raises(KitError):
+        landing.sync(ws, "start", open_pr=None, prefer="here", on="nope")
+
+
+def test_hub_commit_never_carries_a_project_file_staged_by_hand(repos):
+    ws, _ = repos
+    _gitignore(ws, ".env")
+    write(ws, "projects/app/.env", f"GITHUB_TOKEN={TOKEN}\n")
+    sh("git", "add", "-f", "projects/app/.env", cwd=ws)
+    write(ws, "notes.md", "hub\n")
+    landing.land(ws, "hub only")
+    assert "projects/app/.env" not in _files(ws, "main")
+
+
+def test_sync_never_deletes_inside_a_nested_repository_or_a_linked_folder(repos, tmp_path):
+    ws, _ = repos
+    write(ws, "projects/app/.kit.json", '{"goal": "g"}\n')
+    write(ws, "projects/app/main.py", "1\n")
+    nested = ws / "projects/app/vendor/lib"
+    nested.mkdir(parents=True)
+    sh("git", "init", "-q", cwd=nested)
+    (nested / "work.py").write_text("unpushed work\n")
+    sh("git", "add", "-A", cwd=nested); sh("git", "commit", "-q", "-m", "nested", cwd=nested)
+    (nested / "draft.py").write_text("not even committed\n")
+    outside = tmp_path / "outside"
+    write(outside, "keep.txt", "outside the workspace\n")
+    (ws / "projects/linked").symlink_to(outside, target_is_directory=True)
+    landing.land(ws, "work")
+    for at in ("end", "start"):
+        landing.sync(ws, at, open_pr=None)
+    assert (nested / "work.py").exists() and (nested / "draft.py").exists() and (nested / ".git").is_dir()
+    assert (outside / "keep.txt").exists()
+    landing._materialize(ws, "projects/linked", "HEAD")
+    assert (outside / "keep.txt").exists()
+
+
+def test_put_back_never_overwrites_an_ignored_local_file(repos):
+    ws, _ = repos
+    write(ws, "projects/app/.kit.json", "{}\n")
+    write(ws, "projects/app/build.log", "committed\n")
+    landing.land(ws, "one")  # the branch tracks build.log
+    _gitignore(ws, "*.log")
+    write(ws, "projects/app/build.log", "local\n")
+    landing._materialize(ws, "projects/app", "project/app")
+    assert (ws / "projects/app/build.log").read_text() == "local\n"
+
+
+def test_sync_keeps_a_shared_goal_branch_while_any_project_on_it_is_unmerged(repos, tmp_path):
+    ws, origin = repos
+    for name in ("api", "web"):
+        write(ws, f"projects/{name}/.kit.json", '{"goal": "g"}\n')
+        write(ws, f"projects/{name}/main.py", f"{name}\n")
+    landing.land(ws, "both")
+    landing.sync(ws, "end", open_pr=None)
+    other = _caretaker_clone(tmp_path, origin)
+    sh("git", "checkout", "-q", "origin/goal/g", "--", "projects/api", cwd=other)  # api alone reaches main
+    sh("git", "commit", "-q", "-m", "api only", cwd=other)
+    sh("git", "push", "-q", "origin", "main", cwd=other)
+    report = landing.sync(ws, "start", open_pr=None)
+    assert not any("landed on main" in n for n in report["notes"])
+    assert sh("git", "branch", "--list", "goal/g", cwd=ws).strip()
+    assert (ws / "projects/web/main.py").read_text() == "web\n"
+
+
+def test_on_main_is_ambiguous_when_a_project_is_called_main(repos):
+    ws, _ = repos
+    write(ws, "projects/main/.kit.json", "{}\n")
+    write(ws, "projects/main/a.py", "1\n")
+    landing.land(ws, "a project called main")
+    with pytest.raises(KitError, match="ambiguous"):
+        landing.sync(ws, "start", open_pr=None, prefer="here", on="main")
+    landing.sync(ws, "start", open_pr=None, prefer="here", on="projects/main")  # accepted
+
+
+def test_failed_undo_puts_the_project_folders_back(repos):
+    ws, _ = repos
+    write(ws, "projects/app/.kit.json", '{"goal": "g"}\n')
+    write(ws, "projects/app/a.py", "1\n")
+    landing.land(ws, "work")
+    landing.sync(ws, "end", open_pr=None)
+    with pytest.raises(KitError, match="no safe point"):
+        undo.undo(ws, "safe/2020-01-01")
+    assert (ws / "projects/app/a.py").read_text() == "1\n"
+    assert (ws / "projects/app/.kit.json").exists()
 
 
 def test_partition():

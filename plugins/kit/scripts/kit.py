@@ -79,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("land"); p.add_argument("--message"); p.add_argument("--allow-secrets", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("sync"); p.add_argument("--at", default="start", choices=["start", "end"])
     p.add_argument("--prefer", choices=["here", "github"], help="settle the conflict named by --on, asked about in NEEDS-YOU")
-    p.add_argument("--on", help="main, or the project whose conflict --prefer settles")
+    p.add_argument("--on", help="main, or projects/<name> (or <name>) whose conflict --prefer settles")
 
     p = sub.add_parser("pr"); s = p.add_subparsers(dest="sub", required=True)
     q = s.add_parser("open"); q.add_argument("--branch"); q.add_argument("--title"); q.add_argument("--body")
