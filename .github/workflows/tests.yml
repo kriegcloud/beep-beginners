@@ -79,7 +79,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: git config --global user.name kit; git config --global user.email kit@example.invalid; git config --global core.autocrlf false
+      - run: git config --global user.name kit; git config --global user.email kit@example.invalid
       - run: uv run --script plugins/kit/tests/test_rules.py -q
       - run: uv run --script plugins/kit/tests/test_landing.py -q
       - run: uv run --script plugins/kit/tests/test_kit.py -q

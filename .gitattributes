@@ -1,0 +1,5 @@
+# Git for Windows checks text out with CRLF by default (core.autocrlf=true).
+# The vendored OKF skill is byte for byte upstream's (D82), so it is never
+# converted; shell scripts run under bash, which can't read CRLF.
+plugins/kit/skills/okf/upstream/** -text
+*.sh text eol=lf
