@@ -96,6 +96,8 @@ tests/vm/run.sh --help        # Windows proof, see tests/vm/README.md
 
 `.github/workflows/tests.yml` runs the same, plus a smoke run of `kit` on a
 fresh template and a build of both project templates.
+A `windows-latest` job runs the suites and a land-and-sync smoke run under
+Git for Windows (D86).
 
 ## The vendored OKF skill (D82)
 
@@ -115,7 +117,8 @@ To bump okflint, change `OKFLINT`, `OKFLINT_WITH` (its dependencies, from
 Workspaces track the `stable` branch of this repository (the template's
 marketplace source has `ref: stable`); Benjamin's own workspace and the test
 VM track `main`. A release is a fast-forward of `stable` after the kit's CI is
-green on `main` and the VM proof passed, with a tag:
+green on `main` and the VM proof passed (while there is no VM, the
+`windows tests` job stands in for it, D86), with a tag:
 
 ```sh
 git fetch origin && git push origin main:stable && git tag -a v3.<n>.0 -m "<one line>" && git push origin v3.<n>.0

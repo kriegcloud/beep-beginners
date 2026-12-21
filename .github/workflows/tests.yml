@@ -68,6 +68,47 @@ jobs:
           uv run --script "$KIT" needs-you read | grep -q "One thing needs you"
           test "$(git rev-parse --abbrev-ref HEAD)" = main
 
+  windows:
+    # The kit runs on Windows first (PowerShell, Git for Windows, junctions).
+    # This stands in for the VM proof's landing checks (D85); gitleaks is absent
+    # here, so the kit's built-in secret patterns are what the tests exercise.
+    name: windows tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: git config --global user.name kit; git config --global user.email kit@example.invalid
+      - run: uv run --script plugins/kit/tests/test_rules.py -q
+      - run: uv run --script plugins/kit/tests/test_landing.py -q
+      - run: uv run --script plugins/kit/tests/test_kit.py -q
+      - run: uv run --script plugins/kit/tests/test_okf.py -q
+      - name: land and sync a fresh workspace (ignored .venv stays off the branch and on disk)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $kit = Join-Path $env:GITHUB_WORKSPACE "plugins/kit/scripts/kit.py"
+          $ws = Join-Path $env:RUNNER_TEMP "ws"
+          $origin = Join-Path $env:RUNNER_TEMP "origin.git"
+          Copy-Item -Recurse plugins/kit/template $ws
+          git init -q --bare -b main $origin
+          Set-Location $ws
+          git init -q -b main; git add -A; git commit -q -m Start
+          git remote add origin $origin; git push -q -u origin main
+          uv run --script $kit project new smoke --stack python | Out-Null
+          New-Item -ItemType Directory -Force projects/smoke/.venv/Lib | Out-Null
+          Set-Content projects/smoke/.venv/Lib/site.py "venv"
+          Set-Content projects/smoke/.env "TOKEN=local-only"
+          uv run --script $kit land --message "Smoke" | Out-Null
+          $files = git ls-tree -r --name-only project/smoke
+          if ($files -match "\.venv/|/\.env$") { throw "ignored files reached the branch: $($files -match '\.venv/|/\.env$')" }
+          uv run --script $kit sync --at end | Out-Null
+          uv run --script $kit sync --at start | Out-Null
+          if (-not (Test-Path projects/smoke/.venv/Lib/site.py)) { throw ".venv was deleted by sync" }
+          if (-not (Test-Path projects/smoke/.env)) { throw ".env was deleted by sync" }
+          if ((git rev-parse --abbrev-ref HEAD) -ne "main") { throw "not on main" }
+
   plugins:
     name: plugin validate
     runs-on: ubuntu-latest

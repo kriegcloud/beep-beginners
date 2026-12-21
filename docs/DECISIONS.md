@@ -1104,6 +1104,25 @@ this repository public"), so the locks come in three layers.
   halfway. Lifting the guard for `git merge origin/main`: the kit can do it
   safely, and the agent shouldn't need to.
 
+### D86. Windows CI stands in for the VM proof while the VM is gone [amends D72; 2026-12-21]
+
+- **Question.** D72 makes a release of `stable` wait on the Windows VM
+  proof. The practice-gateway VM it ran on was archived in the 2026-12-04
+  storage cleanup. Rebuilding it takes hours and the operator's own
+  sign-ins. How does v3.3 (D85) get Windows evidence?
+- **Answer** (Benjamin, 2026-12-21). A `windows-latest` job in `tests.yml`
+  runs the four test suites under Git for Windows and Python, with the
+  runner's default `core.autocrlf=true`, the setting users get. It also runs
+  a PowerShell land-and-sync smoke run of the issue #5 scenario: an ignored
+  `.venv` and `.env` never reach the branch and survive sync. That job
+  passing on `main` is the release evidence until a VM exists again. It
+  doesn't cover the desktop app, hooks in the Code tab, or onboarding's
+  sign-ins; those wait for the next VM proof.
+- **Found by it.** Windows checkouts rewrote the vendored OKF skill to
+  CRLF, so D82's byte-for-byte promise broke, and `validate.sh` couldn't
+  run under bash. `.gitattributes` now marks `skills/okf/upstream/**`
+  `-text` and every `*.sh` `eol=lf`.
+
 ## Facts from research that shape the build
 
 - 1Password Individual is about $36 for the first year, then about $48 a year.
