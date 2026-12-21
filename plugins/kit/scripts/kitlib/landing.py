@@ -420,6 +420,9 @@ def _materialize(root: Path, prefix: str, revision: str | None, keep: Ignored | 
     protect: list[str] = []
     if folder.exists():
         ignored_files, ignored_dirs = keep if keep is not None else ignored(root, prefix)
+        # An ignored local file the revision also tracks keeps the local copy, even
+        # deep inside an ignored folder the walk below never enters.
+        protect = sorted(w for w in wanted if (w in ignored_files or w.startswith(ignored_dirs)) and (root / w).exists())
         dirs: list[Path] = []
         for here, subdirs, files in os.walk(folder):
             rel_here = str(Path(here).relative_to(root)).replace(os.sep, "/")
@@ -428,15 +431,12 @@ def _materialize(root: Path, prefix: str, revision: str | None, keep: Ignored | 
             dirs.extend(Path(here) / d for d in subdirs)
             for f in files:
                 rel = f"{rel_here}/{f}"
-                if rel in ignored_files or rel.startswith(ignored_dirs):
-                    if rel in wanted:
-                        protect.append(rel)  # an ignored local file the revision also has: keep the local one
-                elif rel not in wanted and f != ".git":
+                if rel not in wanted and f != ".git" and rel not in ignored_files and not rel.startswith(ignored_dirs):
                     (Path(here) / f).unlink()
         for d in sorted(dirs, key=lambda d: len(d.parts), reverse=True):
             if d.is_dir() and not any(d.iterdir()):
                 d.rmdir()
-    if wanted:
+    if wanted - set(protect):
         specs = [prefix, *(f":(exclude,literal){r}" for r in protect)]
         out = run(["git", "-C", str(root), "checkout", revision, "--pathspec-from-file=-", "--pathspec-file-nul"],
                   input_text="\0".join(specs), timeout=60)
@@ -492,12 +492,27 @@ def _merge_tree(root: Path, local: str, remote: str, prefer: str | None) -> str 
     return out.stdout.strip() if out.returncode == 0 else None
 
 
-def _resolve_conflict_item(root: Path, title: str, prefer: str) -> None:
+def _is_conflict(item: dict, ref: str, title: str) -> bool:
+    """An open conflict item for `ref` (a branch, or "main"); items from before
+    refs were stored match by title."""
+    return item.get("kind") == "conflict" and (item.get("ref") == ref if "ref" in item else item.get("title") == title)
+
+
+def _ask_conflict(root: Path, ref: str, title: str, brief: str) -> None:
+    from . import needs_you
+    try:
+        if not any(_is_conflict(i, ref, title) for i in needs_you.load(root)["open"]):
+            needs_you.add(root, title, brief, source="kit sync", kind="conflict", ref=ref)
+    except KitError:
+        pass
+
+
+def _resolve_conflict_item(root: Path, ref: str, title: str, prefer: str) -> None:
     from . import needs_you
     side = "this computer's" if prefer == "here" else "GitHub's"
     try:
         for item in needs_you.load(root)["open"]:
-            if item.get("kind") == "conflict" and item.get("title") == title:
+            if _is_conflict(item, ref, title):
                 needs_you.resolve(root, item["id"], f"Kept {side} version where the two disagreed; everything else from both.")
     except KitError:
         pass
@@ -517,7 +532,7 @@ def _reconcile(root: Path, names: list[str], branch: str, local_sha: str, remote
                      "-m", f"Bring together this computer's and the caretaker's work on {name}", timeout=30, check=True).stdout.strip()
         git(root, "update-ref", f"refs/heads/{branch}", commit, timeout=10, check=True)
         if prefer:
-            _resolve_conflict_item(root, title, prefer)
+            _resolve_conflict_item(root, f"branch:{branch}", title, prefer)
         return f"brought together two versions of {name}"
     from . import needs_you
     brief = (f"**What I'm deciding.** Your work on {name} and the caretaker's fix changed the same lines, and I can't tell which "
@@ -527,15 +542,13 @@ def _reconcile(root: Path, names: list[str], branch: str, local_sha: str, remote
              f"**What you'd have to do.** Say which, and I'll do the rest.\n\n"
              f"(For Claude: run `kit land` first, then `kit sync --on projects/{names[0]} --prefer here` for your version or "
              f"`kit sync --on projects/{names[0]} --prefer github` for the caretaker's; to combine them, edit the file here first.)")
-    try:
-        if not any(i.get("kind") == "conflict" and i.get("title") == title for i in needs_you.load(root)["open"]):
-            needs_you.add(root, title, brief, source="kit sync", kind="conflict")
-    except KitError:
-        pass
+    _ask_conflict(root, f"branch:{branch}", title, brief)
     return f"conflict in {name}: both this computer and the caretaker changed it; asked in NEEDS-YOU"
 
 
 MAIN_CONFLICT = "Your workspace on main and on GitHub need your pick"
+UNSAVED_IN_THE_WAY = ("main on GitHub has new changes, but files here that aren't saved (or that git ignores) "
+                      "are in the way; left as is so nothing is overwritten")
 
 
 def _catch_up_main(root: Path, prefer: str | None = None) -> str:
@@ -548,23 +561,23 @@ def _catch_up_main(root: Path, prefer: str | None = None) -> str:
     leaves main as it is and asks in NEEDS-YOU; `kit sync --prefer` settles it."""
     if not git(root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main", timeout=10).stdout.strip():
         return ""
-    if git(root, "merge", "--ff-only", "--quiet", "origin/main", timeout=60).returncode == 0:
+    if git(root, "merge", "--ff-only", "--quiet", "--no-overwrite-ignore", "origin/main", timeout=60).returncode == 0:
         return ""
     local = git(root, "rev-parse", "HEAD", timeout=10).stdout.strip()
     remote = git(root, "rev-parse", "origin/main", timeout=10).stdout.strip()
     if git(root, "merge-base", "--is-ancestor", local, remote, timeout=20).returncode == 0:
         # Only GitHub moved, but the fast-forward was refused: a file changed on
         # this computer and not yet saved is in the way.
-        return "main on GitHub has new changes, but unsaved files here are in the way; left as is until they're saved"
+        return UNSAVED_IN_THE_WAY
     tree = _merge_tree(root, local, remote, prefer)
     if tree:
         commit = git(root, "commit-tree", tree, "-p", local, "-p", remote,
                      "-m", "Bring in the changes made on GitHub", timeout=30, check=True).stdout.strip()
-        if git(root, "merge", "--ff-only", "--quiet", commit, timeout=60).returncode == 0:
+        if git(root, "merge", "--ff-only", "--quiet", "--no-overwrite-ignore", commit, timeout=60).returncode == 0:
             if prefer:
-                _resolve_conflict_item(root, MAIN_CONFLICT, prefer)
+                _resolve_conflict_item(root, "main", MAIN_CONFLICT, prefer)
             return "brought in the changes made to main on GitHub"
-        return "main on GitHub has new changes, but unsaved files here are in the way; left as is until they're saved"
+        return UNSAVED_IN_THE_WAY
     from . import needs_you
     brief = ("**What I'm deciding.** A file in your workspace was changed both on this computer and on GitHub "
              "(often by an automatic update), and the two changes touch the same lines. Until they're brought "
@@ -576,11 +589,7 @@ def _catch_up_main(root: Path, prefer: str | None = None) -> str:
              "**What you'd have to do.** Say which, and I'll do the rest.\n\n"
              "(For Claude: run `kit land` first, then `kit sync --on main --prefer here` for this computer's version or "
              "`kit sync --on main --prefer github` for GitHub's; to combine them, edit the file here first.)")
-    try:
-        if not any(i.get("kind") == "conflict" and i.get("title") == MAIN_CONFLICT for i in needs_you.load(root)["open"]):
-            needs_you.add(root, MAIN_CONFLICT, brief, source="kit sync", kind="conflict")
-    except KitError:
-        pass
+    _ask_conflict(root, "main", MAIN_CONFLICT, brief)
     return "conflict on main: this computer and GitHub changed the same lines; asked in NEEDS-YOU"
 
 
@@ -607,9 +616,7 @@ def sync(root: Path, at: str = "start", open_pr=None, prefer: str | None = None,
         if on.startswith(f"{PROJECTS}/"):
             on_project = on.split("/", 1)[1].strip("/")
         elif on == "main":
-            if "main" in state.get("projects", {}):
-                raise KitError("--on main is ambiguous here: say --on projects/main for the project")
-            on_main = True
+            on_main = True  # always the workspace's main; a project called main is projects/main
         else:
             on_project = on
         if on_project is not None and on_project not in state.get("projects", {}):

@@ -1087,9 +1087,12 @@ this repository public"), so the locks come in three layers.
   still holds another's work. A branch in conflict keeps this computer's
   version in the folder and isn't pushed until settled. `kit sync --on
   main|projects/<name> --prefer here|github` settles that one conflict once
-  the user has picked (`--on main` is refused as ambiguous if a project is
-  called main); other conflicts in the same run wait for their own
-  answer. Lines that conflict go to the chosen side, every other change
+  the user has picked (`main` is always the workspace's main; a project
+  called main is `projects/main`); other conflicts in the same run wait for
+  their own answer. Conflict items carry the branch they are about, so a
+  title that changes when a project joins the branch makes no duplicate.
+  Bringing in main never overwrites a file git ignores
+  (`--no-overwrite-ignore`); it stops and says so. Lines that conflict go to the chosen side, every other change
   comes from both, and a conflict `-X` can't settle (a file deleted on one
   side and changed on the other) takes the whole path from that side. The
   item is resolved only after the ref moved. The guard still blocks hand

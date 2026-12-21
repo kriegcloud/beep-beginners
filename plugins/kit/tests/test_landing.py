@@ -714,14 +714,15 @@ def test_sync_keeps_a_shared_goal_branch_while_any_project_on_it_is_unmerged(rep
     assert (ws / "projects/web/main.py").read_text() == "web\n"
 
 
-def test_on_main_is_ambiguous_when_a_project_is_called_main(repos):
+def test_on_main_always_means_the_workspace_and_projects_main_the_project(repos):
     ws, _ = repos
     write(ws, "projects/main/.kit.json", "{}\n")
     write(ws, "projects/main/a.py", "1\n")
     landing.land(ws, "a project called main")
-    with pytest.raises(KitError, match="ambiguous"):
-        landing.sync(ws, "start", open_pr=None, prefer="here", on="main")
-    landing.sync(ws, "start", open_pr=None, prefer="here", on="projects/main")  # accepted
+    landing.sync(ws, "start", open_pr=None, prefer="here", on="main")
+    landing.sync(ws, "start", open_pr=None, prefer="here", on="projects/main")
+    with pytest.raises(KitError, match="no open project branch"):
+        landing.sync(ws, "start", open_pr=None, prefer="here", on="projects/nope")
 
 
 def test_failed_undo_puts_the_project_folders_back(repos):
@@ -734,6 +735,50 @@ def test_failed_undo_puts_the_project_folders_back(repos):
         undo.undo(ws, "safe/2020-01-01")
     assert (ws / "projects/app/a.py").read_text() == "1\n"
     assert (ws / "projects/app/.kit.json").exists()
+
+
+def test_put_back_keeps_ignored_files_inside_an_ignored_folder(repos):
+    ws, _ = repos
+    write(ws, "projects/app/.kit.json", "{}\n")
+    write(ws, "projects/app/data/file.txt", "committed\n")
+    landing.land(ws, "one")
+    _gitignore(ws, "data/")
+    write(ws, "projects/app/data/file.txt", "local\n")
+    landing._materialize(ws, "projects/app", "project/app")
+    assert (ws / "projects/app/data/file.txt").read_text() == "local\n"
+
+
+def test_put_back_when_every_tracked_file_is_ignored_here(repos):
+    ws, _ = repos
+    write(ws, "projects/app/build.log", "committed\n")
+    landing.land(ws, "only a log")
+    _gitignore(ws, "*.log")
+    write(ws, "projects/app/build.log", "local\n")
+    landing._materialize(ws, "projects/app", "project/app")  # no checkout left to do; no error
+    assert (ws / "projects/app/build.log").read_text() == "local\n"
+
+
+def test_conflict_item_follows_its_branch_when_the_title_changes(repos):
+    ws, _ = repos
+    landing._ask_conflict(ws, "branch:goal/g", "Two versions of app need your pick", "brief")
+    landing._ask_conflict(ws, "branch:goal/g", "Two versions of app and web need your pick", "brief")
+    assert _open_items(ws) == ["Two versions of app need your pick"]
+    landing._resolve_conflict_item(ws, "branch:goal/g", "Two versions of app and web need your pick", "here")
+    assert _open_items(ws) == []
+
+
+def test_bringing_in_main_never_overwrites_a_file_git_ignores(repos, tmp_path):
+    ws, origin = repos
+    other = _caretaker_clone(tmp_path, origin)
+    (other / "local.cfg").write_text("from GitHub\n")
+    sh("git", "add", "-A", cwd=other); sh("git", "commit", "-q", "-m", "Track local.cfg", cwd=other)
+    sh("git", "push", "-q", "origin", "main", cwd=other)
+    write(ws, ".gitignore", "local.cfg\n")
+    write(ws, "local.cfg", "mine\n")
+    landing.land(ws, "Ignore local.cfg")
+    report = landing.sync(ws, "start", open_pr=None)
+    assert landing.UNSAVED_IN_THE_WAY in report["notes"]
+    assert (ws / "local.cfg").read_text() == "mine\n"
 
 
 def test_partition():
