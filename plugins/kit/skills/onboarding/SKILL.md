@@ -321,7 +321,7 @@ Save the answer: `answer workspace_parent "<path>"`.
    `kit project new <name> --stack python --from "<folder>" --summary "..."`
    from the workspace, then `kit land --message "Bring in the scripts from Documents"`.
 4. Run `workspace.py user-settings`. This makes auto mode the default
-   permission mode (decision D24) and pins Opus 5.5 at medium effort (D40).
+   permission mode (decision D24) and pins Opus 5.6 at medium effort (D40, D87).
 5. Backups of Documents data: if `facts.onedrive_signed_in` is false, ask
    whether they have a Microsoft account. If they do, open OneDrive so they
    can sign in and turn on Documents backup. If not, skip with a note.

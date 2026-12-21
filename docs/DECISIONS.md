@@ -1123,6 +1123,25 @@ this repository public"), so the locks come in three layers.
   run under bash. `.gitattributes` now marks `skills/okf/upstream/**`
   `-text` and every `*.sh` `eol=lf`.
 
+### D87. Sessions run Opus 5.6 at medium effort [amends D40; 2026-12-21]
+
+- **Question.** Opus 5.6 came out. D40 pins every session in the kit to
+  `claude-opus-5-5`. What should the kit pin now?
+- **Answer** (Benjamin's request, 2026-12-21: point everything that defaults
+  to Opus 5.5 at Opus 5.6). `claude-opus-5-6`, still at `medium`. The pin
+  moves in `bootstrap.ps1`, `workspace.py`, the workspace template's settings
+  and the caretaker's routine and GitHub Actions bodies. The rest of D40
+  stands.
+- **Existing installs keep 5.5.** Nothing in the kit moves an older pin:
+  `bootstrap.ps1` writes the model only where none is set, `workspace.py
+  user-settings` overwrites it but only onboarding runs it, a workspace's
+  `.claude/settings.json` is its own copy of the template, and caretaker
+  routines (or the Actions workflow) keep the model they were created with.
+  No migration ships with this change. Moving existing workspaces would take
+  one for `.claude/settings.json`, plus an update of each routine.
+- **Not verified yet.** Creating a cloud routine with `claude-opus-5-6`; the
+  Claude Code CLI answers on that model.
+
 ## Facts from research that shape the build
 
 - 1Password Individual is about $36 for the first year, then about $48 a year.

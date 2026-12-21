@@ -271,7 +271,7 @@ def test_install_bodies_shape():
     assert sweep["cron_expression"] == "7 13 * * *" and "cron_expression" not in bodies["pr_opened"]
     assert bodies["garden"]["cron_expression"]
     ctx = sweep["job_config"]["ccr"]["session_context"]
-    assert ctx["model"] == "claude-opus-5-5"
+    assert ctx["model"] == "claude-opus-5-6"
     assert ctx["sources"] == [{"git_repository": {"url": "https://github.com/o/ws"}},
                               {"git_repository": {"url": "https://github.com/kriegcloud/beep-beginners"}}]
     for name in ("sweep", "pr_opened", "garden"):

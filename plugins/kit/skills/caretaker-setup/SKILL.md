@@ -87,7 +87,7 @@ making it now." If it opens straight to the session list, it's done.
    repository (D45 as amended: the only route that runs in the cloud).
 2. Invoke the `schedule` skill. Create `sweep`, then `pr_opened`, then
    `garden`, each with the schedule tool's create action and the body as
-   given (two sources, Opus 5.5, no connectors). Then `create_webhook_trigger`
+   given (two sources, Opus 5.6, no connectors). Then `create_webhook_trigger`
    with the webhook spec and `pr_opened`'s id for `pull_request.opened` on
    the workspace repository.
    If the create answers `repo_access_denied`, Step 1 didn't finish: go back
