@@ -24,7 +24,8 @@ def save(root: Path, state: dict) -> None:
     render(root, state)
 
 
-def add(root: Path, title: str, brief: str, source: str = "caretaker", kind: str = "decision") -> dict:
+def add(root: Path, title: str, brief: str, source: str = "caretaker", kind: str = "decision",
+        ref: str | None = None) -> dict:
     state = load(root)
     item_id = slugify(title)[:40]
     n, base = 2, item_id
@@ -32,6 +33,8 @@ def add(root: Path, title: str, brief: str, source: str = "caretaker", kind: str
         item_id, n = f"{base}-{n}", n + 1
     item = {"id": item_id, "title": title, "brief": brief.strip(), "source": source, "kind": kind,
             "added": today(), "added_at": now_iso()}
+    if ref:
+        item["ref"] = ref  # what the item is about (kit sync: a branch, or main), stable when the title changes
     state["open"].append(item)
     save(root, state)
     return item

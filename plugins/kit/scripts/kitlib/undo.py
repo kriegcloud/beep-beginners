@@ -64,33 +64,39 @@ def undo(root: Path, to: str, open_pr=None) -> dict:
         if unsaved:
             landing.land(root, "Save unfinished work before the undo")
             state = landing.landed_state(root)
+    keep = landing.ignored_snapshot(root, state.get("projects", {}))
     for name in sorted(state.get("projects", {})):
-        landing._materialize(root, f"{landing.PROJECTS}/{name}", "HEAD")
-    fetch = git(root, "fetch", "-q", "origin", "main", f"+refs/tags/{to}:refs/tags/{to}", timeout=120)
-    if fetch.returncode != 0:
-        raise KitError(f"no safe point called {to} on GitHub ({fetch.stderr.strip()[-160:]})")
-    local = git(root, "rev-parse", "main", timeout=10).stdout.strip()
-    remote = git(root, "rev-parse", "origin/main", timeout=10).stdout.strip()
-    if local != remote:
-        raise KitError("main here differs from GitHub's copy; run `kit sync` first, then undo")
-    target_tree = git(root, "rev-parse", f"{to}^{{tree}}", timeout=10, check=True).stdout.strip()
-    if git(root, "rev-parse", "main^{tree}", timeout=10).stdout.strip() == target_tree:
-        return {"undone": False, "to": to, "reason": f"main already matches {to}"}
-    message = f"Undo: main as it was at {to}"
-    commit = git(root, "commit-tree", target_tree, "-p", local, "-m", message, env=GIT_ENV, timeout=30, check=True).stdout.strip()
+        landing._materialize(root, f"{landing.PROJECTS}/{name}", "HEAD", keep.get(name))
+    try:
+        fetch = git(root, "fetch", "-q", "origin", "main", f"+refs/tags/{to}:refs/tags/{to}", timeout=120)
+        if fetch.returncode != 0:
+            raise KitError(f"no safe point called {to} on GitHub ({fetch.stderr.strip()[-160:]})")
+        local = git(root, "rev-parse", "main", timeout=10).stdout.strip()
+        remote = git(root, "rev-parse", "origin/main", timeout=10).stdout.strip()
+        if local != remote:
+            raise KitError("main here differs from GitHub's copy; run `kit sync` first, then undo")
+        target_tree = git(root, "rev-parse", f"{to}^{{tree}}", timeout=10, check=True).stdout.strip()
+        if git(root, "rev-parse", "main^{tree}", timeout=10).stdout.strip() == target_tree:
+            _reapply_branches(root, state, keep)
+            return {"undone": False, "to": to, "reason": f"main already matches {to}"}
+        message = f"Undo: main as it was at {to}"
+        commit = git(root, "commit-tree", target_tree, "-p", local, "-m", message, env=GIT_ENV, timeout=30, check=True).stdout.strip()
+    except KitError:
+        _reapply_branches(root, state, keep)  # nothing changed: put the project folders back
+        raise
 
     git(root, "update-ref", "refs/heads/main", commit, local, timeout=10, check=True)
     git(root, "reset", "-q", "--hard", "main", timeout=60, check=True)  # the tree was clean; this only refreshes it
     push = git(root, "push", "-q", "origin", "main", timeout=120)
     if push.returncode == 0:
-        _reapply_branches(root, state)
+        _reapply_branches(root, state, keep)
         return {"undone": True, "to": to, "commit": commit[:12], "via": "main",
                 "previous": local[:12], "note": f"history kept; `kit undo --to <a later safe point>` reverses this"}
 
     # A rule refused the push (someone without the owner's bypass): go through a pull request.
     git(root, "update-ref", "refs/heads/main", local, commit, timeout=10, check=True)
     git(root, "reset", "-q", "--hard", "main", timeout=60, check=True)
-    _reapply_branches(root, state)
+    _reapply_branches(root, state, keep)
     slug = github.repo_slug(root)
     undo_branch = f"undo/{to.removeprefix('safe/')}"
     git(root, "update-ref", f"refs/heads/{undo_branch}", commit, timeout=10, check=True)
@@ -105,9 +111,9 @@ def undo(root: Path, to: str, open_pr=None) -> dict:
             "note": "main's rule asked for a pull request; it merges when the checks are green (the caretaker does that)"}
 
 
-def _reapply_branches(root: Path, state: dict) -> None:
+def _reapply_branches(root: Path, state: dict, keep: dict) -> None:
     """Put each open project branch's folder back, as sync does (D48)."""
     for name in sorted(state.get("projects", {})):
         branch = state["projects"][name]["branch"]
         if git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", timeout=10).returncode == 0:
-            landing._materialize(root, f"{landing.PROJECTS}/{name}", branch)
+            landing._materialize(root, f"{landing.PROJECTS}/{name}", branch, keep.get(name))
